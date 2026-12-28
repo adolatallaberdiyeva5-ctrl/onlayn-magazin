@@ -54,9 +54,14 @@ Bilish kerak:
 - Sinov (preview) deploylari alohida jadvallarda ishlaydi, haqiqiy mijozlarga tegmaydi.
 - Vercel'ning bepul (Hobby) tarifi faqat notijorat saytlar uchun. Haqiqiy savdo uchun Pro tarifi kerak.
 
+## Telegram xabarlari
+
+Admin panel → Sozlamalar → "Telegram xabarlari" (faqat bosh admin). @BotFather'da bot oching, kalitini shu yerga qo'ying, botni ochib START bosing va "Tekshirish"ni bosing. Kalit bazada saqlanadi, uni kodga yoki GitHub'ga yozmang. O'z serveringizda xabarga sayt havolasi qo'shilishi uchun `SITE_URL` o'zgaruvchisini bering.
+
 ## Fayllar
 
 - `server.js` - server va baza (SQLite)
+- `telegram.js` - adminga Telegram xabarlari
 - `public/js/core.js` - qoidalar: buyurtma, to'lov, qaytarish, huquqlar
 - `public/js/shop.js`, `admin.js` - mijoz va admin sahifalari
 - `public/js/seed.js` - birinchi ishga tushishdagi demo ma'lumotlar

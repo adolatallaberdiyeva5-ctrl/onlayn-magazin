@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { getStore, getDeployStore } from '@netlify/blobs';
 import Core from '../../public/js/core.js';
 import seed from '../../public/js/seed.js';
+import tg from '../../telegram.js';
 
 export const config = { path: ['/api/*', '/uploads/*'] };
 
@@ -28,9 +29,9 @@ async function readState(store, key) {
 }
 /* Bitta so'rov uchun xotiradagi baza. Rasm va cheklar alohida yozuv bo'ladi, bazada faqat havolasi qoladi. */
 function session(text, attempts) {
-  const src = text ? JSON.parse(text) : {}, mem = {}, blobs = [], drop = [];
+  const src = text ? JSON.parse(text) : {}, mem = {}, blobs = [], drop = [], queue = [];
   for (const c of Core.COLLS) mem[c] = new Map((src[c] || []).map(r => [r.id, r]));
-  const s = { dirty: false, blobs, drop };
+  const s = { dirty: false, blobs, drop, tg: queue };
   const db = {
     all: c => [...mem[c].values()], get: (c, id) => mem[c].get(id),
     put(c, row) {
@@ -44,7 +45,7 @@ function session(text, attempts) {
     const b = Buffer.from(m[2], 'base64'); blobs.push(['uploads/' + name, b.buffer.slice(b.byteOffset, b.byteOffset + b.length)]);
     return '/uploads/' + name;
   };
-  s.db = db; s.core = Core.create({ db, token, hash, saveImage, attempts });
+  s.db = db; s.core = Core.create({ db, tg: queue, token, hash, saveImage, attempts });
   s.text = () => JSON.stringify(Object.fromEntries(Core.COLLS.map(c => [c, db.all(c)])));
   return s;
 }
@@ -69,6 +70,7 @@ async function run(store, key, action, data, sid, ip) {
     const text = s.text(), w = await store.set('db', text, { onlyIfMatch: state.etag });
     if (w.modified) {
       if (w.etag) cache = { key, text, etag: w.etag };
+      await tg.flush(s.tg);
       if (lock && tries) await store.delete(lock);
       await Promise.all(s.drop.map(k => store.delete(k)));
       return out;
@@ -95,7 +97,7 @@ export default async (req, context) => {
   try { data = JSON.parse(raw || '{}'); } catch { return json(400, { error: 'badRequest' }); }
   const sid = (/(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.get('cookie') || '') || [])[1];
   try {
-    let out = await run(store, key, action, data, sid, context.ip || ''); const extra = {};
+    let out = await tg.handle(action, data, (a, d) => run(store, key, a, d, sid, context.ip || '')); const extra = {};
     if (out && typeof out === 'object' && 'session' in out) {
       extra['Set-Cookie'] = `sid=${out.session || ''}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${out.session ? 2592000 : 0}`;
       const { session: _, ...rest } = out; out = rest;

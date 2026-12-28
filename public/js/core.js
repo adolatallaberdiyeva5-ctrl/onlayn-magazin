@@ -50,7 +50,7 @@
     return v;
   };
 
-  /* env: { db, hash(pw,salt), token(), saveImage(dataUrl), now() }  db: { all(c), get(c,id), put(c,row), del(c,id) } */
+  /* env: { db, hash(pw,salt), token(), saveImage(dataUrl), now(), tg: [] - Telegram navbati (bo'lmasa, o'chiq) }  db: { all(c), get(c,id), put(c,row), del(c,id) } */
   function create(env) {
     const { db } = env;
     const now = env.now || Date.now;
@@ -74,6 +74,17 @@
       }
       db.put('notifs', { id: id(), to, type, info: info || {}, at: now(), read: false });
     };
+    /* --- Telegram: faqat adminga boradigan xabarlar. Matn oddiy (HTML emas), mijoz yozgani bezakka aylanmaydi --- */
+    const tgRow = () => db.get('settings', 'tg');
+    const ownerLang = () => { const o = db.all('users').find(x => x.owner); return o && o.prefs.lang === 'ru' ? 'ru' : 'uz'; };
+    const tell = make => {
+      const c = tgRow(); if (!env.tg || !c || !c.chats.length) return;
+      const ru = ownerLang() === 'ru', [text, path] = make((uz, r) => ru ? r : uz, x => ru ? x.ru : x.uz);
+      env.tg.push({ token: c.token, chats: c.chats.map(x => x.id), text, path });
+    };
+    const som = n => String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
+    const tellOrder = (o, uz, ru) => tell(t => [`${t(uz, ru)}: №${o.no}\n${o.name}, ${o.phone}\n${t('Jami', 'Итого')}: ${som(o.total)} ${t("so'm", 'сум')}`, '#admin-order-' + o.id]);
+    const tgPub = () => { const c = tgRow(); return { can: !!env.tg, bot: c ? c.bot : '', code: c ? c.code : '', chats: c ? c.chats : [] }; };
     const inbox = u => u.role === 'admin' ? 'admin' : u.id;
 
     const ratings = () => {
@@ -194,7 +205,8 @@
         if (!db.all('orders').some(o => o.userId === u.id && o.status === 'delivered' && o.items.some(i => i.productId === p.id))) fail('buyFirst');
         if (db.all('reviews').some(r => r.userId === u.id && r.productId === p.id)) fail('reviewed');
         db.put('reviews', { id: id(), productId: p.id, userId: u.id, rating: int(d.rating, 1, 5), text: str(d.text, 1000, 3), reply: '', hidden: false, at: now() });
-        notify('admin', 'review', { name: u.name, product: p.name }); return true;
+        notify('admin', 'review', { name: u.name, product: p.name });
+        tell((t, l) => [`⭐ ${t('Yangi izoh', 'Новый отзыв')}: ${int(d.rating, 1, 5)}/5\n${l(p.name)}\n${u.name}: ${str(d.text, 1000)}`, '#admin-reviews']); return true;
       }],
 
       'order.create': ['c', (d, { u }) => {
@@ -224,13 +236,17 @@
         db.put('orders', o);
         if (!u.address.text) { u.address = addr; db.put('users', u); }
         notify('admin', 'newOrder', { no, order: o.id, name });
+        tell((t, l) => [[`🛒 ${t('Yangi buyurtma', 'Новый заказ')} №${no}`, '', ...o.items.map(i => `• ${l(i.name)} (${i.size}) × ${i.qty}: ${som(i.price * i.qty)}`), '',
+          `${t('Yetkazish', 'Доставка')}: ${som(delivery)}`, `${t('Jami', 'Итого')}: ${som(o.total)} ${t("so'm", 'сум')}`,
+          `${t("To'lov", 'Оплата')}: ${pay === 'card' ? t('kartaga oldindan', 'предоплата на карту') : t('yetkazilganda naqd', 'наличными при получении')}`, '',
+          `👤 ${name}, ${ph}`, `📍 ${addr.text}`, addr.lat !== null ? `https://maps.google.com/?q=${addr.lat},${addr.lng}` : '', note ? `💬 ${note}` : ''].filter((x, i, a) => x || (a[i - 1] && i < a.length - 2)).join('\n'), '#admin-order-' + o.id]);
         return pubOrder(o);
       }],
       'order.mine': ['c', (d, { u }) => db.all('orders').filter(o => o.userId === u.id).sort((a, b) => b.createdAt - a.createdAt).map(pubOrder)],
       'order.get': ['u', (d, { u }) => pubOrder(orderFor(u, d.id))],
       'order.cancel': ['c', (d, { u }) => {
         const o = orderFor(u, d.id); if (o.status !== 'new') fail('badStep');
-        cancel(o, 'customer'); notify('admin', 'cancelled', { no: o.no, order: o.id }); return pubOrder(o);
+        cancel(o, 'customer'); notify('admin', 'cancelled', { no: o.no, order: o.id }); tellOrder(o, '❌ Mijoz buyurtmani bekor qildi', '❌ Клиент отменил заказ'); return pubOrder(o);
       }],
       'order.claimPaid': ['c', (d, { u }) => {
         const o = orderFor(u, d.id);
@@ -238,7 +254,7 @@
         if (typeof d.receipt !== 'string' || d.receipt.length > 3e6 || !DATA_IMG.test(d.receipt)) fail('needReceipt');
         db.put('receipts', { id: o.id, data: d.receipt, at: now() });
         o.payStatus = 'claimed'; db.put('orders', o);
-        notify('admin', 'payClaim', { no: o.no, order: o.id }); return pubOrder(o);
+        notify('admin', 'payClaim', { no: o.no, order: o.id }); tellOrder(o, "💳 To'lov cheki yuklandi, tekshiring", '💳 Загружен чек, проверьте оплату'); return pubOrder(o);
       }],
       'order.receipt': ['u', (d, { u }) => { const o = orderFor(u, d.id); return (db.get('receipts', o.id) || fail('notFound')).data; }],
       'order.return': ['c', (d, { u }) => {
@@ -251,7 +267,7 @@
         });
         if (!items.length || new Set(items.map(x => x.i)).size !== items.length) fail('pickItems');
         o.ret = { items, reason: str(d.reason, 500, 3), amount: items.reduce((a, x) => a + x.price * x.qty, 0), status: 'requested', at: now(), answer: '' };
-        db.put('orders', o); notify('admin', 'returnReq', { no: o.no, order: o.id }); return pubOrder(o);
+        db.put('orders', o); notify('admin', 'returnReq', { no: o.no, order: o.id }); tellOrder(o, "↩️ Qaytarish so'rovi", '↩️ Запрос на возврат'); return pubOrder(o);
       }],
 
       'notif.list': ['u', (d, { u }) => db.all('notifs').filter(n => n.to === inbox(u)).sort((a, b) => b.at - a.at).slice(0, 100)],
@@ -268,6 +284,7 @@
         const to = user(uid); if (!to || to.role !== 'customer') fail('notFound');
         const m = { id: id(), userId: uid, from: adm ? 'admin' : 'user', name: u.name, text: str(d.text, 2000, 1), at: now(), read: false };
         db.put('messages', m);
+        if (!adm) tell(t => [`💬 ${t('Chatda yangi xabar', 'Новое сообщение в чате')}\n${u.name}: ${m.text}`, '#admin-chat']);
         // Ketma-ket xabarlarda bitta o'qilmagan bildirishnoma yetarli
         const box = adm ? uid : 'admin';
         if (!db.all('notifs').some(n => n.to === box && n.type === 'chat' && !n.read && n.info.userId === uid)) notify(box, 'chat', { userId: uid, name: u.name });
@@ -394,6 +411,19 @@
         const x = user(d.id); if (!x || x.role !== 'admin') fail('notFound');
         if (x.owner || x.id === u.id) fail('ownerKeep');
         killSessions(x.id); db.del('users', x.id); return true;
+      }],
+      'admin.tg': ['o', () => tgPub()],
+      'admin.tg.drop': ['o', d => { const c = tgRow(); if (c) { c.chats = c.chats.filter(x => x.id !== d.id); db.put('settings', c); } return tgPub(); }],
+      'admin.tg.off': ['o', () => { db.del('settings', 'tg'); return tgPub(); }],
+      // '_' bilan boshlangan amallarni faqat server (telegram.js) chaqiradi: ularda bot kaliti bor
+      '_tg.get': ['o', () => {
+        const c = tgRow() || fail('tgToken'), ru = ownerLang() === 'ru';
+        return { token: c.token, code: c.code, chats: c.chats, hello: ru ? '✅ Готово! Сюда будут приходить сообщения о новых заказах.' : '✅ Ulandi! Yangi buyurtmalar haqidagi xabarlar shu yerga keladi.', test: ru ? '🔔 Проверка: сообщения магазина приходят.' : "🔔 Sinov: magazin xabarlari kelyapti." };
+      }],
+      '_tg.set': ['o', d => { const old = tgRow(); db.put('settings', { id: 'tg', token: d.token, bot: d.bot, code: env.token(), chats: old && old.bot === d.bot ? old.chats : [] }); return tgPub(); }],
+      '_tg.add': ['o', d => {
+        const c = tgRow() || fail('tgToken'); c.chats = [...c.chats.filter(x => !d.chats.some(y => y.id === x.id)), ...d.chats].slice(-10);
+        c.code = env.token(); db.put('settings', c); return tgPub(); // havola bir martalik
       }],
       'admin.demo.clear': ['o', () => {
         // Demo hisobdan sinab berilgan yangi buyurtma, izoh va xabarlar ham ketadi, mahsuloti omborga qaytadi

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import pg from 'pg';
 import Core from '../public/js/core.js';
 import seed from '../public/js/seed.js';
+import tg from '../telegram.js';
 
 const URL_ = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
 // Sinov (preview) deploylari haqiqiy mijozlar jadvaliga tegmasin
@@ -61,7 +62,7 @@ async function state() {
 }
 /* Bitta so'rov uchun xotiradagi baza. Rasm va cheklar alohida jadvalda, bu yerda faqat havolasi. */
 function session(rows, attempts) {
-  const mem = {}, s = { changed: new Map(), files: [], drop: [] };
+  const mem = {}, s = { changed: new Map(), files: [], drop: [], tg: [] };
   for (const c of Core.COLLS) mem[c] = new Map();
   for (const [k, j] of rows) { const i = k.indexOf('|'), c = k.slice(0, i); if (mem[c]) mem[c].set(k.slice(i + 1), JSON.parse(j)); }
   const keep = (d, pre = '') => { const m = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(d), name = pre + token() + '.' + (m[1] === 'jpeg' ? 'jpg' : m[1]); s.files.push([name, 'image/' + m[1], Buffer.from(m[2], 'base64')]); return name; };
@@ -73,7 +74,7 @@ function session(rows, attempts) {
     },
     del(c, id) { const old = mem[c].get(id); if (!old) return; if (c === 'receipts') s.drop.push(old.data.slice(REF.length)); mem[c].delete(id); s.changed.set(c + '|' + id, [c, id]); }
   };
-  s.db = db; s.core = Core.create({ db, token, hash, attempts, saveImage: d => '/uploads/' + keep(d) });
+  s.db = db; s.core = Core.create({ db, tg: s.tg, token, hash, attempts, saveImage: d => '/uploads/' + keep(d) });
   return s;
 }
 async function run(action, data, sid, ip) {
@@ -99,7 +100,7 @@ async function run(action, data, sid, ip) {
       if (s.changed.size) { const v = await c.query(`UPDATE ${P}meta SET ver = ver + 1 WHERE ver = $1`, [st.ver]); if (!v.rowCount) return false; }
       await write(c, s, st.ver + 1); return true;
     });
-    if (ok) { if (lock && tries) await pool.query(`DELETE FROM ${P}attempts WHERE key = $1`, [lock]); return out; }
+    if (ok) { await tg.flush(s.tg); if (lock && tries) await pool.query(`DELETE FROM ${P}attempts WHERE key = $1`, [lock]); return out; }
     await new Promise(r => setTimeout(r, 15 + Math.random() * 60 * (i + 1)));
   }
   throw new Core.ShopError('busy');
@@ -121,7 +122,7 @@ export default async function handler(req, res) {
     if (req.method !== 'POST' || !/^application\/json/.test(req.headers['content-type'] || '')) return send(405, { error: 'forbidden' });
     let data; try { data = req.body; if (typeof data === 'string') data = JSON.parse(data || '{}');  } catch { return send(400, { error: 'badRequest' }); }
     const sid = (/(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.cookie || '') || [])[1], ip = String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    let out = await run(action, data, sid, ip); const extra = {};
+    let out = await tg.handle(action, data, (a, d) => run(a, d, sid, ip)); const extra = {};
     if (out && typeof out === 'object' && 'session' in out) {
       extra['Set-Cookie'] = `sid=${out.session || ''}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${out.session ? 2592000 : 0}`;
       const { session: _, ...rest } = out; out = rest;

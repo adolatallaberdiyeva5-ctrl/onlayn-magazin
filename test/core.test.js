@@ -72,3 +72,13 @@ test('login: 5 xato urinishdan keyin kutish', () => {
   for (let i = 0; i < 5; i++) assert.throws(() => go('xato'), code('badLogin'));
   assert.throws(() => go('123456789'), code('tooMany'));
 });
+test('telegram: buyurtma navbatga tushadi, kalit va ichki amallar yopiq', () => {
+  const { env, core, admin, me } = boot(); const q = env.tg = [];
+  me('order.create', body()); assert.equal(q.length, 0); // bot ulanmagan
+  assert.throws(() => me('admin.tg'), code('forbidden')); assert.throws(() => me('_tg.get'), code('forbidden'));
+  admin('_tg.set', { token: 'SIR', bot: 'b' }); admin('_tg.add', { chats: [{ id: '7', name: 'A' }] });
+  me('order.create', body({ note: 'tez' }));
+  assert.equal(q.length, 1); assert.match(q[0].text, /Yangi buyurtma №\d+[\s\S]*× 2: 178 000[\s\S]*Jami: 203 000[\s\S]*\+998901234567[\s\S]*Toshkent, 1-uy[\s\S]*tez/);
+  assert.ok(!JSON.stringify([admin('admin.tg'), admin('init'), core.call('init', {}, {}), admin('admin.settings.save', admin('init').settings)]).includes('SIR'));
+  admin('admin.tg.off'); me('chat.send', { text: 'salom' }); assert.equal(q.length, 1);
+});

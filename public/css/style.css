@@ -110,3 +110,6 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 .chats small{grid-column:1/-1}
 @media(max-width:480px){.track{grid-template-columns:1fr 1fr;gap:12px 8px}}
+.steps-tg{list-style:decimal;margin:12px 0;padding-left:20px;display:grid;gap:6px}
+.tgbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.stack .panel .olist li{display:flex;align-items:center;gap:12px}

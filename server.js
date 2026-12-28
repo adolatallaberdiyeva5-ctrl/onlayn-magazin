@@ -5,7 +5,7 @@ if (maj < 22 || (maj === 22 && min < 13)) { console.error("Node.js 22.13 yoki ya
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const warn = process.emitWarning; process.emitWarning = () => {};
 const { DatabaseSync } = require('node:sqlite'); process.emitWarning = warn;
-const Core = require('./public/js/core.js'), seed = require('./public/js/seed.js');
+const Core = require('./public/js/core.js'), seed = require('./public/js/seed.js'), tg = require('./telegram.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -30,8 +30,9 @@ const db = {
   del: (c, id) => { mem[c].delete(id); qDel.run(c, String(id)); }
 };
 const token = () => crypto.randomBytes(16).toString('hex');
+const queue = []; // Telegram navbati
 const core = Core.create({
-  db, token,
+  db, token, tg: queue,
   hash: (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex'),
   saveImage: d => {
     const m = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(d), name = token() + '.' + (m[1] === 'jpeg' ? 'jpg' : m[1]);
@@ -56,19 +57,20 @@ function api(req, res, action) {
   const parts = []; let size = 0, dead = false;
   req.on('data', c => { size += c.length; if (dead) return; if (size > 4e6) { dead = true; json(res, 413, { error: 'tooBig' }, { Connection: 'close' }); req.destroy(); } else parts.push(c); });
   req.on('error', () => {});
-  req.on('end', () => {
+  req.on('end', async () => {
     if (dead) return;
     let data; try { data = JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { return json(res, 400, { error: 'badRequest' }); }
     const session = (/(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.cookie || '') || [])[1];
     try {
-      const out = tx(() => core.call(action, data, { session, ip: req.socket.remoteAddress })), extra = {};
+      const one = (a, d) => { const r = tx(() => core.call(a, d, { session, ip: req.socket.remoteAddress })); if (queue.length) tg.flush(queue); return r; };
+      const out = await tg.handle(action, data, one), extra = {};
       if (out && typeof out === 'object' && 'session' in out) {
         extra['Set-Cookie'] = `sid=${out.session || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${out.session ? 2592000 : 0}${HTTPS ? '; Secure' : ''}`;
         delete out.session;
       }
       json(res, 200, { ok: out === undefined ? null : out }, extra);
     } catch (e) {
-      load(); // yarim qolgan o'zgarish xotirada qolmasin
+      queue.length = 0; load(); // yarim qolgan o'zgarish xotirada qolmasin
       if (e instanceof Core.ShopError) return json(res, e.code === 'needLogin' ? 401 : 400, { error: e.code, info: e.info });
       console.error(e); json(res, 500, { error: 'server' });
     }

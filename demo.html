@@ -788,6 +788,9 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 .chats small{grid-column:1/-1}
 @media(max-width:480px){.track{grid-template-columns:1fr 1fr;gap:12px 8px}}
+.steps-tg{list-style:decimal;margin:12px 0;padding-left:20px;display:grid;gap:6px}
+.tgbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.stack .panel .olist li{display:flex;align-items:center;gap:12px}
 
 </style>
 </head>
@@ -861,7 +864,7 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
     return v;
   };
 
-  /* env: { db, hash(pw,salt), token(), saveImage(dataUrl), now() }  db: { all(c), get(c,id), put(c,row), del(c,id) } */
+  /* env: { db, hash(pw,salt), token(), saveImage(dataUrl), now(), tg: [] - Telegram navbati (bo'lmasa, o'chiq) }  db: { all(c), get(c,id), put(c,row), del(c,id) } */
   function create(env) {
     const { db } = env;
     const now = env.now || Date.now;
@@ -885,6 +888,17 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
       }
       db.put('notifs', { id: id(), to, type, info: info || {}, at: now(), read: false });
     };
+    /* --- Telegram: faqat adminga boradigan xabarlar. Matn oddiy (HTML emas), mijoz yozgani bezakka aylanmaydi --- */
+    const tgRow = () => db.get('settings', 'tg');
+    const ownerLang = () => { const o = db.all('users').find(x => x.owner); return o && o.prefs.lang === 'ru' ? 'ru' : 'uz'; };
+    const tell = make => {
+      const c = tgRow(); if (!env.tg || !c || !c.chats.length) return;
+      const ru = ownerLang() === 'ru', [text, path] = make((uz, r) => ru ? r : uz, x => ru ? x.ru : x.uz);
+      env.tg.push({ token: c.token, chats: c.chats.map(x => x.id), text, path });
+    };
+    const som = n => String(n).replace(/\B(?=(\d{3})+$)/g, ' ');
+    const tellOrder = (o, uz, ru) => tell(t => [`${t(uz, ru)}: №${o.no}\n${o.name}, ${o.phone}\n${t('Jami', 'Итого')}: ${som(o.total)} ${t("so'm", 'сум')}`, '#admin-order-' + o.id]);
+    const tgPub = () => { const c = tgRow(); return { can: !!env.tg, bot: c ? c.bot : '', code: c ? c.code : '', chats: c ? c.chats : [] }; };
     const inbox = u => u.role === 'admin' ? 'admin' : u.id;
 
     const ratings = () => {
@@ -1005,7 +1019,8 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         if (!db.all('orders').some(o => o.userId === u.id && o.status === 'delivered' && o.items.some(i => i.productId === p.id))) fail('buyFirst');
         if (db.all('reviews').some(r => r.userId === u.id && r.productId === p.id)) fail('reviewed');
         db.put('reviews', { id: id(), productId: p.id, userId: u.id, rating: int(d.rating, 1, 5), text: str(d.text, 1000, 3), reply: '', hidden: false, at: now() });
-        notify('admin', 'review', { name: u.name, product: p.name }); return true;
+        notify('admin', 'review', { name: u.name, product: p.name });
+        tell((t, l) => [`⭐ ${t('Yangi izoh', 'Новый отзыв')}: ${int(d.rating, 1, 5)}/5\n${l(p.name)}\n${u.name}: ${str(d.text, 1000)}`, '#admin-reviews']); return true;
       }],
 
       'order.create': ['c', (d, { u }) => {
@@ -1035,13 +1050,17 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         db.put('orders', o);
         if (!u.address.text) { u.address = addr; db.put('users', u); }
         notify('admin', 'newOrder', { no, order: o.id, name });
+        tell((t, l) => [[`🛒 ${t('Yangi buyurtma', 'Новый заказ')} №${no}`, '', ...o.items.map(i => `• ${l(i.name)} (${i.size}) × ${i.qty}: ${som(i.price * i.qty)}`), '',
+          `${t('Yetkazish', 'Доставка')}: ${som(delivery)}`, `${t('Jami', 'Итого')}: ${som(o.total)} ${t("so'm", 'сум')}`,
+          `${t("To'lov", 'Оплата')}: ${pay === 'card' ? t('kartaga oldindan', 'предоплата на карту') : t('yetkazilganda naqd', 'наличными при получении')}`, '',
+          `👤 ${name}, ${ph}`, `📍 ${addr.text}`, addr.lat !== null ? `https://maps.google.com/?q=${addr.lat},${addr.lng}` : '', note ? `💬 ${note}` : ''].filter((x, i, a) => x || (a[i - 1] && i < a.length - 2)).join('\n'), '#admin-order-' + o.id]);
         return pubOrder(o);
       }],
       'order.mine': ['c', (d, { u }) => db.all('orders').filter(o => o.userId === u.id).sort((a, b) => b.createdAt - a.createdAt).map(pubOrder)],
       'order.get': ['u', (d, { u }) => pubOrder(orderFor(u, d.id))],
       'order.cancel': ['c', (d, { u }) => {
         const o = orderFor(u, d.id); if (o.status !== 'new') fail('badStep');
-        cancel(o, 'customer'); notify('admin', 'cancelled', { no: o.no, order: o.id }); return pubOrder(o);
+        cancel(o, 'customer'); notify('admin', 'cancelled', { no: o.no, order: o.id }); tellOrder(o, '❌ Mijoz buyurtmani bekor qildi', '❌ Клиент отменил заказ'); return pubOrder(o);
       }],
       'order.claimPaid': ['c', (d, { u }) => {
         const o = orderFor(u, d.id);
@@ -1049,7 +1068,7 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         if (typeof d.receipt !== 'string' || d.receipt.length > 3e6 || !DATA_IMG.test(d.receipt)) fail('needReceipt');
         db.put('receipts', { id: o.id, data: d.receipt, at: now() });
         o.payStatus = 'claimed'; db.put('orders', o);
-        notify('admin', 'payClaim', { no: o.no, order: o.id }); return pubOrder(o);
+        notify('admin', 'payClaim', { no: o.no, order: o.id }); tellOrder(o, "💳 To'lov cheki yuklandi, tekshiring", '💳 Загружен чек, проверьте оплату'); return pubOrder(o);
       }],
       'order.receipt': ['u', (d, { u }) => { const o = orderFor(u, d.id); return (db.get('receipts', o.id) || fail('notFound')).data; }],
       'order.return': ['c', (d, { u }) => {
@@ -1062,7 +1081,7 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         });
         if (!items.length || new Set(items.map(x => x.i)).size !== items.length) fail('pickItems');
         o.ret = { items, reason: str(d.reason, 500, 3), amount: items.reduce((a, x) => a + x.price * x.qty, 0), status: 'requested', at: now(), answer: '' };
-        db.put('orders', o); notify('admin', 'returnReq', { no: o.no, order: o.id }); return pubOrder(o);
+        db.put('orders', o); notify('admin', 'returnReq', { no: o.no, order: o.id }); tellOrder(o, "↩️ Qaytarish so'rovi", '↩️ Запрос на возврат'); return pubOrder(o);
       }],
 
       'notif.list': ['u', (d, { u }) => db.all('notifs').filter(n => n.to === inbox(u)).sort((a, b) => b.at - a.at).slice(0, 100)],
@@ -1079,6 +1098,7 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         const to = user(uid); if (!to || to.role !== 'customer') fail('notFound');
         const m = { id: id(), userId: uid, from: adm ? 'admin' : 'user', name: u.name, text: str(d.text, 2000, 1), at: now(), read: false };
         db.put('messages', m);
+        if (!adm) tell(t => [`💬 ${t('Chatda yangi xabar', 'Новое сообщение в чате')}\n${u.name}: ${m.text}`, '#admin-chat']);
         // Ketma-ket xabarlarda bitta o'qilmagan bildirishnoma yetarli
         const box = adm ? uid : 'admin';
         if (!db.all('notifs').some(n => n.to === box && n.type === 'chat' && !n.read && n.info.userId === uid)) notify(box, 'chat', { userId: uid, name: u.name });
@@ -1205,6 +1225,19 @@ dialog{border:0;border-radius:18px;background:var(--surface);color:var(--ink);pa
         const x = user(d.id); if (!x || x.role !== 'admin') fail('notFound');
         if (x.owner || x.id === u.id) fail('ownerKeep');
         killSessions(x.id); db.del('users', x.id); return true;
+      }],
+      'admin.tg': ['o', () => tgPub()],
+      'admin.tg.drop': ['o', d => { const c = tgRow(); if (c) { c.chats = c.chats.filter(x => x.id !== d.id); db.put('settings', c); } return tgPub(); }],
+      'admin.tg.off': ['o', () => { db.del('settings', 'tg'); return tgPub(); }],
+      // '_' bilan boshlangan amallarni faqat server (telegram.js) chaqiradi: ularda bot kaliti bor
+      '_tg.get': ['o', () => {
+        const c = tgRow() || fail('tgToken'), ru = ownerLang() === 'ru';
+        return { token: c.token, code: c.code, chats: c.chats, hello: ru ? '✅ Готово! Сюда будут приходить сообщения о новых заказах.' : '✅ Ulandi! Yangi buyurtmalar haqidagi xabarlar shu yerga keladi.', test: ru ? '🔔 Проверка: сообщения магазина приходят.' : "🔔 Sinov: magazin xabarlari kelyapti." };
+      }],
+      '_tg.set': ['o', d => { const old = tgRow(); db.put('settings', { id: 'tg', token: d.token, bot: d.bot, code: env.token(), chats: old && old.bot === d.bot ? old.chats : [] }); return tgPub(); }],
+      '_tg.add': ['o', d => {
+        const c = tgRow() || fail('tgToken'); c.chats = [...c.chats.filter(x => !d.chats.some(y => y.id === x.id)), ...d.chats].slice(-10);
+        c.code = env.token(); db.put('settings', c); return tgPub(); // havola bir martalik
       }],
       'admin.demo.clear': ['o', () => {
         // Demo hisobdan sinab berilgan yangi buyurtma, izoh va xabarlar ham ketadi, mahsuloti omborga qaytadi
@@ -1421,7 +1454,9 @@ function errText(e) {
     badImage: ['Rasm PNG, JPG yoki WEBP bo\'lsin.', 'Изображение должно быть PNG, JPG или WEBP.'], phoneTaken: ["Bu raqam bilan ro'yxatdan o'tilgan. Kirish sahifasidan foydalaning.", 'Этот номер уже зарегистрирован. Войдите в аккаунт.'], weakPass: [`Parol kamida ${i.min || 8} ta belgidan iborat bo'lsin.`, `Пароль должен быть не короче ${i.min || 8} символов.`], tooMany: ["Urinishlar ko'p bo'ldi. Bir daqiqadan keyin qayta kiring.", 'Слишком много попыток. Повторите через минуту.'], badLogin: ["Login yoki parol noto'g'ri.", 'Неверный логин или пароль.'], blocked: ['Hisobingiz bloklangan. Magazinga telefon qiling.', 'Аккаунт заблокирован. Позвоните в магазин.'], badOldPass: ["Hozirgi parol noto'g'ri.", 'Текущий пароль неверный.'],
     notFound: ['Topilmadi.', 'Не найдено.'], gone: ["Savatdagi mahsulotlardan biri endi sotuvda yo'q. Uni savatdan olib tashlang.", 'Один из товаров больше не продаётся. Уберите его из корзины.'], emptyCart: ["Savat bo'sh.", 'Корзина пуста.'], priceChanged: ["Narx yoki yetkazish haqi o'zgardi. Yangilangan summani ko'rib, qayta tasdiqlang.", 'Цена или стоимость доставки изменилась. Проверьте новую сумму и подтвердите снова.'], needAddress: ['Yetkazish manzilini yozing.', 'Укажите адрес доставки.'], badStep: ['Bu amalni hozir bajarib bo\'lmaydi. Sahifani yangilang.', 'Сейчас это действие недоступно. Обновите страницу.'], needReceipt: ["To'lov cheki rasmini tanlang.", 'Выберите изображение чека.'], returnLate: [`Qaytarish muddati (${i.days} kun) tugagan.`, `Срок возврата (${i.days} дн.) истёк.`], pickItems: ['Qaytariladigan mahsulotni belgilang.', 'Отметьте товар для возврата.'], buyFirst: ['Izohni faqat mahsulotni olgan mijoz yozadi.', 'Отзыв может оставить только покупатель товара.'], reviewed: ['Siz bu mahsulotga izoh yozgansiz.', 'Вы уже оставили отзыв.'],
     needCategory: ['Katalogni tanlang.', 'Выберите категорию.'], needSizes: ["Kamida bitta o'lcham kiriting.", 'Добавьте хотя бы один размер.'], dupSize: ["Bir xil o'lcham ikki marta yozilgan.", 'Один размер указан дважды.'], badOldPrice: ["Eski narx yangi narxdan katta bo'lsin.", 'Старая цена должна быть больше новой.'], needImage: ['Kamida bitta rasm yuklang (8 tagacha).', 'Загрузите хотя бы одно изображение (до 8).'], catUsed: ["Bu katalogda mahsulotlar bor. Avval ularni boshqa katalogga o'tkazing.", 'В категории есть товары. Сначала перенесите их.'], notPaid: ["Avval karta to'lovini tasdiqlang.", 'Сначала подтвердите оплату картой.'], badLoginName: ['Login lotin harfidan boshlansin, faqat harf, raqam va _ . - belgilari.', 'Логин: латинские буквы, цифры и _ . -, начинается с буквы.'], loginTaken: ['Bu login band.', 'Этот логин занят.'], ownerKeep: ["Bosh adminni o'chirib bo'lmaydi.", 'Главного администратора удалить нельзя.'],
-    busy: ["Hozir so'rov ko'p. Bir necha soniyadan keyin qayta urinib ko'ring.", 'Сейчас много запросов. Повторите через несколько секунд.'], forbidden: ["Bu amal uchun huquqingiz yo'q.", 'Недостаточно прав.'], customerOnly: ['Buyurtma berish uchun mijoz sifatida kiring.', 'Для заказа войдите как покупатель.'], needLogin: ['Avval tizimga kiring.', 'Сначала войдите.'], tooBig: ['Fayl juda katta.', 'Файл слишком большой.'], storageFull: ["Brauzer xotirasi to'ldi. Kichikroq rasm tanlang.", 'Память браузера заполнена. Выберите изображение поменьше.'], offline: ["Server bilan aloqa yo'q. Internetni tekshirib, qayta urinib ko'ring.", 'Нет связи с сервером. Проверьте интернет и повторите.']
+    tgToken: ["Bot kaliti noto'g'ri. BotFather bergan kalitni to'liq nusxalab qo'ying.", 'Неверный ключ бота. Скопируйте ключ из BotFather целиком.'], tgNet: ["Telegram javob bermadi. Birozdan keyin qayta urinib ko'ring.", 'Telegram не ответил. Попробуйте позже.'],
+    tgNoStart: ["Hali hech kim ulanmagan. Avval botni ochib, START tugmasini bosing.", 'Пока никто не подключён. Сначала откройте бота и нажмите START.'], tgBusy: ["Bu bot boshqa dasturda ishlatilyapti. BotFather'da yangi bot yarating.", 'Этот бот уже используется в другой программе. Создайте нового в BotFather.'],
+    tgSend: ["Xabar ketmadi. Bot bloklangan yoki guruhdan chiqarilgan bo'lishi mumkin.", 'Сообщение не отправлено. Возможно, бот заблокирован или удалён из группы.'], noDb: ["Ma'lumotlar bazasi hali ulanmagan. Vercel'da Storage bo'limidan Neon bazasini ulab, saytni qayta deploy qiling.", 'База данных ещё не подключена. Подключите Neon в разделе Storage на Vercel и разверните сайт заново.'], busy: ["Hozir so'rov ko'p. Bir necha soniyadan keyin qayta urinib ko'ring.", 'Сейчас много запросов. Повторите через несколько секунд.'], forbidden: ["Bu amal uchun huquqingiz yo'q.", 'Недостаточно прав.'], customerOnly: ['Buyurtma berish uchun mijoz sifatida kiring.', 'Для заказа войдите как покупатель.'], needLogin: ['Avval tizimga kiring.', 'Сначала войдите.'], tooBig: ['Fayl juda katta.', 'Файл слишком большой.'], storageFull: ["Brauzer xotirasi to'ldi. Kichikroq rasm tanlang.", 'Память браузера заполнена. Выберите изображение поменьше.'], offline: ["Server bilan aloqa yo'q. Internetni tekshirib, qayta urinib ko'ring.", 'Нет связи с сервером. Проверьте интернет и повторите.']
   };
   if (e.code === 'noStock') return i.left ? t(`«${tr(i.product)}», ${sizeName(i.size)} o'lchamdan faqat ${i.left} dona qoldi.`, `«${tr(i.product)}», размер ${sizeName(i.size)}: осталось ${i.left} шт.`) : t(`«${tr(i.product)}», ${sizeName(i.size)} o'lcham tugagan.`, `«${tr(i.product)}», размер ${sizeName(i.size)} закончился.`);
   return M[e.code] ? t(...M[e.code]) : t("Xatolik yuz berdi. Qayta urinib ko'ring.", 'Произошла ошибка. Повторите попытку.');
@@ -1857,12 +1892,19 @@ FORM.admin = async f => { const a = await api('admin.admin.add', { name: f.name.
 ACT.admDel = async el => { if (await ask(t(`${el.dataset.n} o'chirilsinmi?`, `Удалить: ${el.dataset.n}?`), t('U darhol tizimdan chiqariladi.', 'Доступ закроется сразу.'), t("O'chirish", 'Удалить'), true)) { await api('admin.admin.delete', { id: el.dataset.id }); render(true); } };
 
 /* --- sozlamalar --- */
-V['admin-shop'] = () => {
-  const s = S.settings;
+const tgPanel = g => h`<section class="panel"><h2>${t('Telegram xabarlari', 'Сообщения в Telegram')}</h2>${!g.can ? h`<p class="muted">${t('Demo rejimida ishlamaydi, faqat haqiqiy saytda.', 'В демо-режиме не работает, только на настоящем сайте.')}</p>` : !g.bot ? h`<p class="muted">${t('Yangi buyurtma, chek, qaytarish, izoh va chat xabarlari Telegramga keladi. Xabarda mijozning ismi, telefoni va manzili bo\'ladi.', 'Новые заказы, чеки, возвраты, отзывы и сообщения чата придут в Telegram. В сообщении будут имя, телефон и адрес клиента.')}</p><ol class="steps-tg"><li>${t('Telegramda', 'В Telegram откройте')} <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> ${t("ni ochib, /newbot deb yozing.", 'и напишите /newbot.')}</li><li>${t('Botga nom bering, u sizga kalit yuboradi.', 'Дайте боту имя, он пришлёт ключ.')}</li><li>${t("Kalitni shu yerga qo'ying. Uni boshqa hech kimga bermang.", 'Вставьте ключ сюда. Никому его не передавайте.')}</li></ol><form data-form="tg"><label class="fld">${t('Bot kaliti', 'Ключ бота')}<input id="tg-token" name="token" type="password" required maxlength="100" autocomplete="off"></label><p class="err" role="alert"></p><button class="btn">${t('Saqlash', 'Сохранить')}</button></form>`
+  : h`<p>${t('Bot', 'Бот')}: <b>@${g.bot}</b></p>${g.chats.length ? h`<ul class="olist">${g.chats.map(c => h`<li><div class="grow"><b>${c.name}</b><small>${t('xabar oladi', 'получает сообщения')}</small></div><button class="icon" data-act="tgDrop" data-id="${c.id}" aria-label="${t("O'chirish", 'Удалить')}: ${c.name}">${ic('trash')}</button></li>`)}</ul>` : ''}<p class="muted">${g.chats.length ? t("Yana kimdir xabar olishi uchun u shu havolani ochib, START bossin, keyin siz \"Tekshirish\"ni bosing.", 'Чтобы добавить ещё человека, пусть он откроет ссылку и нажмёт START, затем нажмите «Проверить».') : t("Botni ochib, START tugmasini bosing, keyin shu yerga qaytib \"Tekshirish\"ni bosing.", 'Откройте бота, нажмите START, затем вернитесь сюда и нажмите «Проверить».')}</p><div class="tgbtns"><a class="btn" href="https://t.me/${g.bot}?start=${g.code}" target="_blank" rel="noopener">${t('Botni ochish', 'Открыть бота')}</a><button class="btn ghost" data-act="tgLink">${t('Tekshirish', 'Проверить')}</button>${g.chats.length ? h`<button class="btn ghost" data-act="tgTest">${t('Sinov xabari', 'Тестовое сообщение')}</button>` : ''}<button class="btn ghost" data-act="tgOff">${t("Botni o'chirish", 'Отключить бота')}</button></div>`}</section>`;
+FORM.tg = async f => { await api('admin.tg.save', { token: f.token.value }); saved(); render(true); };
+ACT.tgLink = async () => { await api('admin.tg.link'); toast(t('Telegram ulandi', 'Telegram подключён'), 'ok'); render(true); };
+ACT.tgTest = async () => { await api('admin.tg.test'); toast(t('Sinov xabari yuborildi', 'Тестовое сообщение отправлено'), 'ok'); };
+ACT.tgDrop = async el => { await api('admin.tg.drop', { id: el.dataset.id }); render(true); };
+ACT.tgOff = async () => { if (await ask(t("Telegram o'chirilsinmi?", 'Отключить Telegram?'), t("Xabarlar kelmaydi, bot kaliti o'chiriladi.", 'Сообщения прекратятся, ключ бота будет удалён.'), t("O'chirish", 'Отключить'), true)) { await api('admin.tg.off'); render(true); } };
+V['admin-shop'] = async () => {
+  const s = S.settings, g = S.user.owner ? await api('admin.tg') : null;
   return h`<div class="sechead"><h1>${t('Sozlamalar', 'Настройки')}</h1><button class="btn ghost" data-act="logout">${ic('out')}${t('Chiqish', 'Выйти')}</button></div><div class="setgrid"><form data-form="shop" class="panel"><h2>${t("Magazin ma'lumotlari", 'Данные магазина')}</h2>${both('name', t('Magazin nomi', 'Название магазина'), s.name, 40, false, true)}${both('about', t('Qisqa tavsif', 'Краткое описание'), s.about, 400, true)}${both('address', t('Manzil', 'Адрес'), s.address, 200)}${both('hours', t('Ish vaqti', 'Время работы'), s.hours, 100)}
   <label class="fld">${t('Firma telefoni', 'Телефон фирмы')}<input id="sh-phone" name="phone" value="${s.phone}" required maxlength="30"></label><div class="cols"><label class="fld">${t("To'lov qabul qiladigan karta", 'Карта для приёма оплаты')}<input id="sh-card" name="shopacc" value="${s.cardNumber}" maxlength="30" autocomplete="off"></label><label class="fld">${t('Karta egasi', 'Владелец карты')}<input id="sh-holder" name="holder" value="${s.cardHolder}" maxlength="60" autocomplete="off"></label></div>
   <div class="cols"><label class="fld">${t("Yetkazish haqi, so'm", 'Доставка, сум')}<input id="sh-del" name="del" type="number" min="0" value="${s.deliveryFee}" required></label><label class="fld">${t("Shu summadan bepul (0 bo'lsa, yo'q)", 'Бесплатно от суммы (0: нет)')}<input id="sh-free" name="free" type="number" min="0" value="${s.freeFrom}" required></label></div><label class="fld">${t('Qaytarish muddati, kun', 'Срок возврата, дней')}<input id="sh-ret" name="ret" type="number" min="1" max="60" value="${s.returnDays}" required></label><p class="err" role="alert"></p><button class="btn">${t('Saqlash', 'Сохранить')}</button></form>
-  <div class="stack">${lookPanel()}${notePanel()}<section class="panel"><h2>${t('Ismingiz', 'Ваше имя')}</h2><form data-form="adminName"><label class="fld">${t('Mijozlar chatda shu ismni ko\'radi', 'Это имя клиенты видят в чате')}<input id="an-name" name="name" value="${S.user.name}" required></label><p class="err" role="alert"></p><button class="btn">${t('Saqlash', 'Сохранить')}</button></form></section>${passPanel()}</div></div>`;
+  <div class="stack">${g ? tgPanel(g) : ''}${lookPanel()}${notePanel()}<section class="panel"><h2>${t('Ismingiz', 'Ваше имя')}</h2><form data-form="adminName"><label class="fld">${t('Mijozlar chatda shu ismni ko\'radi', 'Это имя клиенты видят в чате')}<input id="an-name" name="name" value="${S.user.name}" required></label><p class="err" role="alert"></p><button class="btn">${t('Saqlash', 'Сохранить')}</button></form></section>${passPanel()}</div></div>`;
 };
 FORM.shop = async f => { S.settings = await api('admin.settings.save', { name: duo(f, 'name'), about: duo(f, 'about'), address: duo(f, 'address'), hours: duo(f, 'hours'), phone: f.phone.value, cardNumber: f.shopacc.value, cardHolder: f.holder.value, deliveryFee: f.del.value, freeFrom: f.free.value, returnDays: f.ret.value }); saved(); render(true); };
 FORM.adminName = async f => { S.user = await api('me.save', { name: f.name.value }); saved(); };
