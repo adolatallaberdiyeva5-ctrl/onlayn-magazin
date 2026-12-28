@@ -30,12 +30,19 @@ async function handle(action, data, call) {
     const me = await ask(token, 'getMe');
     return call('_tg.set', { token, bot: me.username });
   }
-  if (action === 'admin.tg.link') {
+  if (action === 'admin.tg.link' || action === 'admin.tg.pick') {
     const c = await call('_tg.get', {});
     const ups = await ask(c.token, 'getUpdates', { offset: -100, timeout: 0, allowed_updates: ['message'] });
-    const chats = new Map();
-    for (const { message: m } of ups) if (m && typeof m.text === 'string' && /^\/start(@\w+)?\s/.test(m.text) && m.text.split(/\s+/)[1] === c.code)
-      chats.set(String(m.chat.id), { id: String(m.chat.id), name: String(m.chat.title || [m.chat.first_name, m.chat.last_name].filter(Boolean).join(' ') || m.chat.username || m.chat.id).slice(0, 80) });
+    const chats = new Map(), seen = new Map(), pick = action === 'admin.tg.pick' ? String(data && data.id) : '';
+    for (const { message: m } of ups) {
+      if (!m || typeof m.text !== 'string') continue;
+      const id = String(m.chat.id), coded = /^\/start(@\w+)?\s/.test(m.text) && m.text.split(/\s+/)[1] === c.code;
+      const chat = { id, name: String(m.chat.title || [m.chat.first_name, m.chat.last_name].filter(Boolean).join(' ') || m.chat.username || m.chat.id).slice(0, 80) };
+      if (coded || pick === id) chats.set(id, chat);
+      else if (m.chat.type === 'private' && !c.chats.some(x => x.id === id)) { seen.delete(id); seen.set(id, { ...chat, user: m.chat.username || '' }); }
+    }
+    // Havolasiz START bosganlar: o'zi ulanmaydi, bosh admin har birini tasdiqlaydi
+    if (!chats.size && !pick && seen.size) return { found: [...seen.values()].reverse().slice(0, 5) };
     if (!chats.size) throw new ShopError('tgNoStart');
     const out = await call('_tg.add', { chats: [...chats.values()] });
     await Promise.all([...chats.keys()].map(id => say(c.token, id, c.hello).catch(() => {})));
